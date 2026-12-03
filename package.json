@@ -1,0 +1,31 @@
+{
+  "name": "launchaudit-zhihu-s3",
+  "version": "1.0.0",
+  "private": true,
+  "description": "出海对账台 LaunchAudit — 面向中国独立开发者与一人公司的出海支付送审体检与旧攻略对抗打假平台（知乎黑客松 S3 · 03 赛道）",
+  "license": "MIT",
+  "scripts": {
+    "dev": "next dev --port 3103",
+    "build": "next build",
+    "start": "next start --port 3103",
+    "typecheck": "tsc --noEmit",
+    "eval:regression": "tsx scripts/eval-regression.ts"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "lucide-react": "^0.460.0",
+    "next": "^15.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.0.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^4.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "5.9.3"
+  }
+}
