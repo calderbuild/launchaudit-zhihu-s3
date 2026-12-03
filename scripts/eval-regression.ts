@@ -9,6 +9,53 @@ const BASE_URL = (process.env.BASE_URL || "http://127.0.0.1:3103").replace(/\/+$
 type TestResult = { name: string; pass: boolean; detail: string; ms: number };
 const results: TestResult[] = [];
 
+type ProcessorAssessment = {
+  processor: string;
+  name: string;
+  fitScore: number;
+  status: string;
+  topBlocker: string;
+  estimatedReviewDays: string;
+  recommended: boolean;
+};
+
+type SiteAuditData = {
+  readinessScore: number;
+  overallVerdict: string;
+  reasoningEngine: string;
+  usedManualFallback: boolean;
+  checks: unknown[];
+  patches: { filename: string; markdown: string; format?: string }[];
+  zhihuEvidence: { url: string }[];
+  globalEvidence: { url: string }[];
+  processorMatrix?: ProcessorAssessment[];
+  pageSignals?: {
+    footerDeadLinkCount: number;
+    insecureHttpLinkCount: number;
+    pricingBehindLoginWall: boolean;
+    hasExplicitCancelDetails: boolean;
+  };
+  benchmarkComparison?: {
+    scannedAt: string;
+    sampleSize: number;
+    totalBenchmarkedSites: number;
+    averageScore: number;
+    medianScore: number;
+    percentile: number;
+    rankLabel: string;
+  };
+};
+
+type ClaimVerifyData = {
+  verdict: string;
+  verdictHeadline: string;
+  reasoningEngine: string;
+  agencyFilteredCount: number;
+  agencyRatioPct?: number;
+  officialPrimaryCount?: number;
+  globalEvidence: { url: string }[];
+};
+
 async function runTest(name: string, fn: () => Promise<string>) {
   const start = Date.now();
   try {
@@ -28,6 +75,11 @@ function assert(cond: unknown, msg: string): asserts cond {
 
 async function main() {
   console.log(`=== LaunchAudit Regression Harness against ${BASE_URL} ===\n`);
+
+  let linearAudit: SiteAuditData | null = null;
+  let exampleAudit: SiteAuditData | null = null;
+  let boiVerify: ClaimVerifyData | null = null;
+  let unverifiedVerify: ClaimVerifyData | null = null;
 
   // 1. Health endpoint + live Zhihu API check
   await runTest("GET /api/health returns Zhihu live quota", async () => {
@@ -81,7 +133,8 @@ async function main() {
     assert(res.status === 200, `Expected 200, got ${res.status}`);
     const json = await res.json();
     assert(json.ok === true, "Expected ok=true");
-    const d = json.data;
+    const d: SiteAuditData = json.data;
+    linearAudit = d;
     assert(d.checks.length >= 8, `Expected >=8 checks, got ${d.checks.length}`);
     assert(d.readinessScore >= 60, `Mature site linear.app expected >=60 score, got ${d.readinessScore}`);
     assert(d.zhihuEvidence.length > 0 || d.globalEvidence.length > 0, "Expected live dual-source evidence");
@@ -109,11 +162,12 @@ async function main() {
     });
     assert(res.status === 200, `Expected 200, got ${res.status}`);
     const json = await res.json();
-    const d = json.data;
+    const d: SiteAuditData = json.data;
+    exampleAudit = d;
     assert(d.overallVerdict === "HIGH_RISK_REJECT" || d.overallVerdict === "FIX_BEFORE_SUBMIT", `Unexpected verdict ${d.overallVerdict}`);
     assert(d.patches.length >= 2, `Expected >=2 generated compliance patches, got ${d.patches.length}`);
-    assert(d.patches.some((p: { filename: string }) => p.filename.includes("refund")), "Expected refund policy patch");
-    return `score=${d.readinessScore}, verdict=${d.overallVerdict}, patches=${d.patches.map((p: { filename: string }) => p.filename).join(",")}`;
+    assert(d.patches.some((p) => p.filename.includes("refund")), "Expected refund policy patch");
+    return `score=${d.readinessScore}, verdict=${d.overallVerdict}, patches=${d.patches.map((p) => p.filename).join(",")}`;
   });
 
   // 5. Manual fallback text merge test
@@ -151,7 +205,8 @@ async function main() {
     });
     assert(res.status === 200, `Expected 200, got ${res.status}`);
     const json = await res.json();
-    const d = json.data;
+    const d: ClaimVerifyData = json.data;
+    boiVerify = d;
     assert(d.verdict === "OUTDATED" || d.verdict === "CAVEAT", `Expected OUTDATED/CAVEAT for BOI, got ${d.verdict}`);
     assert(d.globalEvidence.length > 0, "Expected official global evidence for BOI");
     return `verdict=${d.verdict}, engine=${d.reasoningEngine}, agencyFiltered=${d.agencyFilteredCount}, global=${d.globalEvidence.length}`;
@@ -168,7 +223,7 @@ async function main() {
     });
     assert(res.status === 200, `Expected 200, got ${res.status}`);
     const json = await res.json();
-    const d = json.data;
+    const d: ClaimVerifyData = json.data;
     assert(d.verdict !== "VALID", `Zero-revenue LLC no-filing claim must NOT be VALID, got ${d.verdict}`);
     return `verdict=${d.verdict}, engine=${d.reasoningEngine}, headline=${d.verdictHeadline.slice(0, 40)}`;
   });
@@ -184,7 +239,8 @@ async function main() {
     });
     assert(res.status === 200, `Expected 200, got ${res.status}`);
     const json = await res.json();
-    const d = json.data;
+    const d: ClaimVerifyData = json.data;
+    unverifiedVerify = d;
     assert(d.verdict === "UNVERIFIED", `Expected honest UNVERIFIED, got ${d.verdict}`);
     return `verdict=${d.verdict}, engine=${d.reasoningEngine}`;
   });
@@ -210,6 +266,115 @@ async function main() {
     assert(html.includes("出海对账台"), "Missing app title in SSR HTML");
     assert(!html.includes("ZHIHU_ACCESS_SECRET"), "Secret name leaked in HTML");
     return `HTML length=${html.length} bytes`;
+  });
+
+  // 11. Four-channel processorMatrix & benchmarkComparison validation
+  await runTest("SiteAuditResponse.processorMatrix evaluates all 4 processors accurately", async () => {
+    assert(linearAudit && exampleAudit, "Prerequisite site audit responses missing");
+    const expectedIds = ["paddle", "stripe", "lemonsqueezy", "creem"];
+    const validStatuses = new Set(["READY", "FIX_NEEDED", "BLOCKED"]);
+
+    for (const [label, audit] of [
+      ["linear.app", linearAudit],
+      ["example.com", exampleAudit],
+    ] as const) {
+      const matrix = audit.processorMatrix;
+      assert(Array.isArray(matrix) && matrix.length === 4, `${label}: expected 4 processorMatrix items, got ${matrix?.length}`);
+      const ids = new Set(matrix.map((m) => m.processor));
+      for (const id of expectedIds) {
+        assert(ids.has(id), `${label}: missing processor ${id} in processorMatrix`);
+      }
+      for (const m of matrix) {
+        assert(typeof m.fitScore === "number" && m.fitScore >= 0 && m.fitScore <= 100, `${label}/${m.processor}: invalid fitScore ${m.fitScore}`);
+        assert(validStatuses.has(m.status), `${label}/${m.processor}: invalid status ${m.status}`);
+        assert(typeof m.topBlocker === "string" && m.topBlocker.length > 0, `${label}/${m.processor}: empty topBlocker`);
+        assert(typeof m.estimatedReviewDays === "string" && m.estimatedReviewDays.length > 0, `${label}/${m.processor}: empty estimatedReviewDays`);
+      }
+    }
+
+    const linearStripe = linearAudit.processorMatrix!.find((m) => m.processor === "stripe");
+    assert(linearStripe?.status === "BLOCKED", `Mainland CN w/o SSN Stripe should be BLOCKED, got ${linearStripe?.status}`);
+    assert(
+      linearAudit.processorMatrix!.some((m) => m.processor !== "stripe" && m.fitScore >= 60),
+      "Mature site should have viable MoR channel"
+    );
+    assert(
+      linearAudit.benchmarkComparison &&
+        linearAudit.benchmarkComparison.totalBenchmarkedSites === 16 &&
+        typeof linearAudit.benchmarkComparison.percentile === "number",
+      "Missing or invalid benchmarkComparison on SiteAuditResponse"
+    );
+
+    const summary = linearAudit.processorMatrix!.map((m) => `${m.processor}:${m.fitScore}/${m.status}`).join(", ");
+    return `${summary}; benchmarkPercentile=${linearAudit.benchmarkComparison.percentile}%`;
+  });
+
+  // 12. Real 16-site benchmark API validation
+  await runTest("GET /api/benchmark returns real 16-site dataset & non-empty rule pass rates", async () => {
+    const res = await fetch(`${BASE_URL}/api/benchmark`);
+    assert(res.status === 200, `Expected 200, got ${res.status}`);
+    const json = await res.json();
+    assert(json.ok === true, "Expected ok=true");
+    const d = json.data;
+    assert(d.totalTargets === 16, `Expected totalTargets=16, got ${d.totalTargets}`);
+    assert(Array.isArray(d.samples) && d.samples.length === 16, `Expected 16 site samples, got ${d.samples?.length}`);
+    assert(typeof d.crawledCount === "number" && d.crawledCount >= 10, `Expected >=10 crawled sites, got ${d.crawledCount}`);
+    assert(d.crawledCount + d.blockedCount === 16, `crawledCount (${d.crawledCount}) + blockedCount (${d.blockedCount}) must equal 16`);
+    assert(Array.isArray(d.ruleStats) && d.ruleStats.length >= 10, `Expected >=10 ruleStats, got ${d.ruleStats?.length}`);
+    for (const r of d.ruleStats) {
+      assert(typeof r.passRatePct === "number" && r.passRatePct >= 0 && r.passRatePct <= 100, `Invalid passRatePct for ${r.ruleId}`);
+      assert(typeof r.gapRatePct === "number" && r.gapRatePct >= 0 && r.gapRatePct <= 100, `Invalid gapRatePct for ${r.ruleId}`);
+    }
+    assert(Array.isArray(d.topMissingRules) && d.topMissingRules.length >= 3, "Expected >=3 topMissingRules");
+    return `scannedAt=${d.scannedAt}, crawled=${d.crawledCount}/16, blocked=${d.blockedCount}, avg=${d.averageScore}, median=${d.medianScore}, rules=${d.ruleStats.length}`;
+  });
+
+  // 13. ClaimVerifyResponse agencyRatioPct & officialPrimaryCount validation
+  await runTest("ClaimVerifyResponse includes agencyRatioPct and officialPrimaryCount", async () => {
+    assert(boiVerify && unverifiedVerify, "Prerequisite claim verification responses missing");
+    assert(
+      typeof boiVerify.agencyRatioPct === "number" && boiVerify.agencyRatioPct >= 0 && boiVerify.agencyRatioPct <= 100,
+      `BOI invalid agencyRatioPct: ${boiVerify.agencyRatioPct}`
+    );
+    assert(
+      typeof boiVerify.officialPrimaryCount === "number" && boiVerify.officialPrimaryCount > 0,
+      `BOI expected officialPrimaryCount > 0, got ${boiVerify.officialPrimaryCount}`
+    );
+    assert(
+      typeof unverifiedVerify.agencyRatioPct === "number" && unverifiedVerify.agencyRatioPct >= 0 && unverifiedVerify.agencyRatioPct <= 100,
+      `UNVERIFIED invalid agencyRatioPct: ${unverifiedVerify.agencyRatioPct}`
+    );
+    assert(
+      typeof unverifiedVerify.officialPrimaryCount === "number" && unverifiedVerify.officialPrimaryCount === 0,
+      `Antarctica UNVERIFIED expected officialPrimaryCount=0, got ${unverifiedVerify.officialPrimaryCount}`
+    );
+    return `BOI agencyRatioPct=${boiVerify.agencyRatioPct}%, officialPrimaryCount=${boiVerify.officialPrimaryCount}; UNVERIFIED officialPrimaryCount=${unverifiedVerify.officialPrimaryCount}`;
+  });
+
+  // 14. Patches include footer-legal-snippet.html
+  await runTest("SiteAuditResponse.patches includes footer-legal-snippet.html with valid HTML", async () => {
+    assert(exampleAudit, "Prerequisite example.com audit missing");
+    const footerPatch = exampleAudit.patches.find((p) => p.filename === "footer-legal-snippet.html");
+    assert(footerPatch, `Expected footer-legal-snippet.html in patches: ${exampleAudit.patches.map((p) => p.filename).join(",")}`);
+    assert(footerPatch.markdown.includes("<footer") && footerPatch.markdown.includes("/refund"), "footer-legal-snippet.html missing expected footer/refund markup");
+    assert(
+      exampleAudit.pageSignals && typeof exampleAudit.pageSignals.footerDeadLinkCount === "number",
+      "Missing deep pageSignals on SiteAuditResponse"
+    );
+    return `filename=${footerPatch.filename}, format=${footerPatch.format || "html"}, length=${footerPatch.markdown.length} chars`;
+  });
+
+  // 15. Share deep link returns 200 cleanly
+  await runTest("GET /?tab=site-audit&url=https://example.com deep link returns 200 cleanly", async () => {
+    const res = await fetch(`${BASE_URL}/?tab=site-audit&url=https://example.com&proc=paddle`);
+    assert(res.status === 200, `Expected 200 for deep link, got ${res.status}`);
+    const html = await res.text();
+    assert(html.includes("出海对账台"), "Missing app title in deep link response");
+    assert(!html.includes("ZHIHU_ACCESS_SECRET") && !html.includes("DEEPSEEK_API_KEY"), "Secret name leaked in deep link HTML");
+
+    const benchRes = await fetch(`${BASE_URL}/?tab=benchmark`);
+    assert(benchRes.status === 200, `Expected 200 for benchmark tab deep link, got ${benchRes.status}`);
+    return `site-audit deep link=200 (${html.length} bytes), benchmark deep link=200`;
   });
 
   const passed = results.filter((r) => r.pass).length;

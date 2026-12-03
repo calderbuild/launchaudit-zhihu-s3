@@ -6,6 +6,26 @@ export type TargetProcessor = "paddle" | "stripe" | "lemonsqueezy" | "creem";
 
 export type ProductCategory = "ai_saas" | "dev_tool" | "digital_goods" | "ai_media";
 
+export type ReasoningEngine =
+  | "deepseek_flash"
+  | "deepseek_v4_pro"
+  | "zhida"
+  | "deepseek_fallback"
+  | "deterministic_only";
+
+export type AiUnderwriterBrief = {
+  siteBusinessModel: string;
+  priorityFixes: string[];
+  customClauseFocus: string[];
+};
+
+export type ClaimCounterPoint = {
+  point: string;
+  source: string;
+  date: string;
+  implication: string;
+};
+
 export type FounderProfile = {
   residency: "mainland_cn" | "hk_overseas";
   hasSsn: boolean;
@@ -67,6 +87,94 @@ export type GeneratedPatch = {
   title: string;
   reason: string;
   markdown: string;
+  format?: "markdown" | "html";
+};
+
+export type ProcessorFitStatus = "READY" | "FIX_NEEDED" | "BLOCKED";
+
+export type ProcessorFitAssessment = {
+  processor: TargetProcessor;
+  name: string;
+  modelType: "MoR" | "PSP";
+  fitScore: number;
+  status: ProcessorFitStatus;
+  needsEntity: boolean;
+  topBlocker: string;
+  estimatedReviewDays: string;
+  feeSummary: string;
+  recommended: boolean;
+  blockerCount: number;
+};
+
+export type DeepPageSignals = {
+  footerDeadLinkCount: number;
+  footerDeadLinkSamples: string[];
+  insecureHttpLinkCount: number;
+  pricingBehindLoginWall: boolean;
+  hasExplicitCancelDetails: boolean;
+};
+
+export type BenchmarkRuleStat = {
+  ruleId: string;
+  label: string;
+  category: AuditCheckItem["category"];
+  passCount: number;
+  warnCount: number;
+  failCount: number;
+  unverifiedCount: number;
+  passRatePct: number;
+  passOrWarnRatePct: number;
+  gapRatePct: number;
+};
+
+export type BenchmarkSiteSample = {
+  host: string;
+  url: string;
+  segment: string;
+  crawledOk: boolean;
+  crawlBlocked: boolean;
+  pagesOkCount: number;
+  pagesTotalCount: number;
+  readinessScore: number;
+  overallVerdict: "READY" | "FIX_BEFORE_SUBMIT" | "HIGH_RISK_REJECT" | "INCOMPLETE_CRAWL";
+  passCount: number;
+  warnCount: number;
+  failCount: number;
+  missingRules: string[];
+  footerDeadLinkCount: number;
+};
+
+export type BenchmarkDataset = {
+  scannedAt: string;
+  methodology: string;
+  totalTargets: number;
+  crawledCount: number;
+  blockedCount: number;
+  averageScore: number;
+  medianScore: number;
+  scoreDistribution: {
+    bucket: string;
+    count: number;
+  }[];
+  ruleStats: BenchmarkRuleStat[];
+  topMissingRules: {
+    ruleId: string;
+    label: string;
+    failCount: number;
+    warnCount: number;
+    gapRatePct: number;
+  }[];
+  samples: BenchmarkSiteSample[];
+};
+
+export type BenchmarkComparison = {
+  scannedAt: string;
+  sampleSize: number;
+  totalBenchmarkedSites: number;
+  averageScore: number;
+  medianScore: number;
+  percentile: number;
+  rankLabel: string;
 };
 
 export type SiteAuditResponse = {
@@ -83,6 +191,9 @@ export type SiteAuditResponse = {
     reason: string;
     avoid: string;
   };
+  processorMatrix: ProcessorFitAssessment[];
+  pageSignals: DeepPageSignals;
+  benchmarkComparison: BenchmarkComparison;
   pages: PageCrawlSnapshot[];
   checks: AuditCheckItem[];
   patches: GeneratedPatch[];
@@ -90,7 +201,8 @@ export type SiteAuditResponse = {
   globalEvidence: GlobalEvidenceItem[];
   agencyFilteredCount: number;
   reasoningSummary: string;
-  reasoningEngine: "zhida" | "deepseek_fallback" | "deterministic_only";
+  reasoningEngine: ReasoningEngine;
+  aiUnderwriterBrief?: AiUnderwriterBrief;
   honestLimitations: string[];
 };
 
@@ -101,10 +213,13 @@ export type ClaimVerifyResponse = {
   verdictHeadline: string;
   staleDelta: string;
   actionableAdvice: string;
+  counterEvidencePoints?: ClaimCounterPoint[];
   zhihuEvidence: ZhihuEvidenceItem[];
   globalEvidence: GlobalEvidenceItem[];
   agencyFilteredCount: number;
-  reasoningEngine: "zhida" | "deepseek_fallback" | "deterministic_only";
+  agencyRatioPct: number;
+  officialPrimaryCount: number;
+  reasoningEngine: ReasoningEngine;
   cached: boolean;
   honestNote: string;
 };

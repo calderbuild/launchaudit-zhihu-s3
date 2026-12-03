@@ -1,4 +1,4 @@
-import type { GlobalEvidenceItem, ZhihuEvidenceItem } from "./types";
+import type { GlobalEvidenceItem, ReasoningEngine, ZhihuEvidenceItem } from "./types";
 
 const ZHIHU_BASE = "https://developer.zhihu.com";
 const CACHE_TTL_MS = 15 * 60 * 1000;
@@ -297,82 +297,137 @@ export async function fetchZhihuQuota(): Promise<QuotaSummaryItem[]> {
   return items;
 }
 
+export function parseJsonObjectFromLlm(raw: string): Record<string, unknown> | null {
+  if (!raw) return null;
+  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : raw.trim();
+  const start = candidate.indexOf("{");
+  const end = candidate.lastIndexOf("}");
+  if (start === -1 || end === -1 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(candidate.slice(start, end + 1));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function callDeepSeekModel(params: {
+  model: "deepseek-flash" | "deepseek-v4-pro";
+  systemPrompt: string;
+  userPrompt: string;
+}): Promise<{ text: string; engine: ReasoningEngine } | null> {
+  const dsKey = (process.env.DEEPSEEK_API_KEY || "").trim();
+  const dsBase = (process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com").replace(/\/$/, "");
+  if (!dsKey) return null;
+
+  try {
+    const endpoint = dsBase.endsWith("/v1") ? `${dsBase}/chat/completions` : `${dsBase}/v1/chat/completions`;
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${dsKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: params.model,
+        temperature: 0.2,
+        messages: [
+          { role: "system", content: params.systemPrompt },
+          { role: "user", content: params.userPrompt },
+        ],
+      }),
+      signal: AbortSignal.timeout(18000),
+    });
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    const content = json?.choices?.[0]?.message?.content;
+    if (typeof content === "string" && content.trim().length > 10) {
+      return {
+        text: content.trim(),
+        engine: params.model === "deepseek-v4-pro" ? "deepseek_v4_pro" : "deepseek_flash",
+      };
+    }
+  } catch {
+    // Fall through cleanly to next engine
+  }
+  return null;
+}
+
+async function callZhidaModel(params: {
+  systemPrompt: string;
+  userPrompt: string;
+}): Promise<{ text: string; engine: ReasoningEngine } | null> {
+  if (!getAccessSecret()) return null;
+  try {
+    const resp = await fetch(`${ZHIHU_BASE}/v1/chat/completions`, {
+      method: "POST",
+      headers: buildHeaders(),
+      body: JSON.stringify({
+        model: "zhida-fast-1p5",
+        stream: false,
+        messages: [
+          { role: "system", content: params.systemPrompt },
+          { role: "user", content: params.userPrompt },
+        ],
+      }),
+      signal: AbortSignal.timeout(18000),
+    });
+    if (!resp.ok) return null;
+    const json = await resp.json();
+    const content = json?.choices?.[0]?.message?.content;
+    if (typeof content === "string" && content.trim().length > 10) {
+      return { text: content.trim(), engine: "zhida" };
+    }
+  } catch {
+    // Fall through cleanly
+  }
+  return null;
+}
+
 /**
- * Calls Zhihu Zhida OpenAI-compatible endpoint (`/v1/chat/completions`),
- * with strict caching and honest fallback to DeepSeek when Zhida hits daily limits or times out.
+ * Primary structured reasoning uses DeepSeek (`deepseek-flash` by default, compatible with
+ * the hackathon DeepSeek key), with clean fallback to Zhihu Zhida (`zhida-fast-1p5`) and
+ * finally `deterministic_only`. All results are cached in memory for 15 minutes.
  */
 export async function callReasoningEngine(params: {
   cacheKey: string;
   systemPrompt: string;
   userPrompt: string;
+  preferredModel?: "deepseek-flash" | "deepseek-v4-pro";
   skipZhida?: boolean;
-}): Promise<{ text: string; engine: "zhida" | "deepseek_fallback" | "deterministic_only" }> {
-  const cached = getCache<{ text: string; engine: "zhida" | "deepseek_fallback" }>(params.cacheKey);
+  preferZhida?: boolean;
+}): Promise<{ text: string; engine: ReasoningEngine }> {
+  const cached = getCache<{ text: string; engine: ReasoningEngine }>(params.cacheKey);
   if (cached) return cached;
 
-  // 1. Primary: Zhihu Zhida API (only sends documented model/messages/stream fields)
-  if (!params.skipZhida && getAccessSecret()) {
-    try {
-      const resp = await fetch(`${ZHIHU_BASE}/v1/chat/completions`, {
-        method: "POST",
-        headers: buildHeaders(),
-        body: JSON.stringify({
-          model: "zhida-fast-1p5",
-          stream: false,
-          messages: [
-            { role: "system", content: params.systemPrompt },
-            { role: "user", content: params.userPrompt },
-          ],
-        }),
-        signal: AbortSignal.timeout(22000),
-      });
-      if (resp.ok) {
-        const json = await resp.json();
-        const content = json?.choices?.[0]?.message?.content;
-        if (typeof content === "string" && content.trim().length > 10) {
-          const val = { text: content.trim(), engine: "zhida" as const };
-          setCache(params.cacheKey, val);
-          return val;
-        }
-      }
-    } catch {
-      // Fall through cleanly to honest DeepSeek fallback
+  const model = params.preferredModel || "deepseek-flash";
+
+  if (params.preferZhida && !params.skipZhida) {
+    const zhidaRes = await callZhidaModel(params);
+    if (zhidaRes) {
+      setCache(params.cacheKey, zhidaRes);
+      return zhidaRes;
     }
   }
 
-  // 2. Honest fallback: DeepSeek API if configured
-  const dsKey = (process.env.DEEPSEEK_API_KEY || "").trim();
-  const dsBase = (process.env.DEEPSEEK_BASE_URL || "https://api.deepseek.com").replace(/\/$/, "");
-  if (dsKey) {
-    try {
-      const endpoint = dsBase.endsWith("/v1") ? `${dsBase}/chat/completions` : `${dsBase}/v1/chat/completions`;
-      const resp = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${dsKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: "deepseek-chat",
-          temperature: 0.2,
-          messages: [
-            { role: "system", content: params.systemPrompt },
-            { role: "user", content: params.userPrompt },
-          ],
-        }),
-        signal: AbortSignal.timeout(20000),
-      });
-      if (resp.ok) {
-        const json = await resp.json();
-        const content = json?.choices?.[0]?.message?.content;
-        if (typeof content === "string" && content.trim().length > 10) {
-          const val = { text: content.trim(), engine: "deepseek_fallback" as const };
-          setCache(params.cacheKey, val);
-          return val;
-        }
-      }
-    } catch {
-      // Fall through to deterministic_only
+  const dsRes = await callDeepSeekModel({
+    model,
+    systemPrompt: params.systemPrompt,
+    userPrompt: params.userPrompt,
+  });
+  if (dsRes) {
+    setCache(params.cacheKey, dsRes);
+    return dsRes;
+  }
+
+  if (!params.preferZhida && !params.skipZhida) {
+    const zhidaRes = await callZhidaModel(params);
+    if (zhidaRes) {
+      setCache(params.cacheKey, zhidaRes);
+      return zhidaRes;
     }
   }
 
