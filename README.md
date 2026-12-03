@@ -2,6 +2,9 @@
 
 面向中国独立开发者与一人公司的出海支付送审体检与旧攻略对抗打假工作台（知乎黑客松 S3 · 03 赛道「AI × 出海」参赛开源作品）。
 
+- **在线体验（免登录即用）**：https://launchaudit-zhihu-s3.vercel.app
+- **开源仓库（MIT）**：https://github.com/calderbuild/launchaudit-zhihu-s3
+
 ## 为什么做这个工具
 
 大量中国独立开发者在出海首笔收款阶段都会反复踩中两类高代价陷阱：
