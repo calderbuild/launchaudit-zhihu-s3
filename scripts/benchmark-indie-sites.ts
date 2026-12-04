@@ -4,7 +4,7 @@
  * Uses the exact same deterministic multi-page crawler and 10-rule compliance engine
  * (`runDeterministicSiteScan`) without spending any Zhihu or LLM quota.
  * Strictly honors anti-bot / Cloudflare blocks (never bypasses) and records real results
- * into `src/data/benchmark-stats.ts`.
+ * into `src/data/benchmark-snapshot.ts`.
  *
  * Usage:
  *   npx tsx scripts/benchmark-indie-sites.ts
@@ -217,8 +217,8 @@ async function main() {
     samples,
   };
 
-  const targetFile = path.resolve(__dirname, "../src/data/benchmark-stats.ts");
-  const fileContent = `import type { BenchmarkComparison, BenchmarkDataset } from "../lib/types";
+  const targetFile = path.resolve(__dirname, "../src/data/benchmark-snapshot.ts");
+  const fileContent = `import type { BenchmarkDataset } from "../lib/types";
 
 /**
  * Real-world 16-site public SaaS / indie developer benchmark dataset.
@@ -226,50 +226,6 @@ async function main() {
  * Zero fabricated numbers; blocked sites are reported honestly without anti-bot bypass.
  */
 export const BENCHMARK_DATASET: BenchmarkDataset = ${JSON.stringify(dataset, null, 2)};
-
-export function computeBenchmarkComparison(score: number): BenchmarkComparison {
-  const crawled = BENCHMARK_DATASET.samples.filter((s) => s.crawledOk && !s.crawlBlocked);
-  const sampleSize = crawled.length;
-  if (sampleSize === 0) {
-    return {
-      scannedAt: BENCHMARK_DATASET.scannedAt,
-      sampleSize: 0,
-      totalBenchmarkedSites: BENCHMARK_DATASET.totalTargets,
-      averageScore: BENCHMARK_DATASET.averageScore,
-      medianScore: BENCHMARK_DATASET.medianScore,
-      percentile: 0,
-      rankLabel: "实测基准尚未完成初始化",
-    };
-  }
-
-  const beaten = crawled.filter((s) => score > s.readinessScore).length;
-  const tied = crawled.filter((s) => score === s.readinessScore).length;
-  const percentile = Math.max(
-    0,
-    Math.min(100, Math.round(((beaten + tied * 0.5) / sampleSize) * 100))
-  );
-
-  let rankLabel: string;
-  if (score >= 90) {
-    rankLabel = \`位于头部成熟 SaaS 梯队（超过 \${percentile}% 实测样本站）\`;
-  } else if (score >= BENCHMARK_DATASET.averageScore) {
-    rankLabel = \`高于实测样本均值 \${BENCHMARK_DATASET.averageScore} 分（超过 \${percentile}% 实测样本站）\`;
-  } else if (score >= 60) {
-    rankLabel = \`低于实测样本均值 \${BENCHMARK_DATASET.averageScore} 分（超过 \${percentile}% 实测样本站，建议补齐缺失项）\`;
-  } else {
-    rankLabel = \`显著落后于成熟 SaaS 基准均值 \${BENCHMARK_DATASET.averageScore} 分（超过 \${percentile}% 实测样本站，高拒审风险）\`;
-  }
-
-  return {
-    scannedAt: BENCHMARK_DATASET.scannedAt,
-    sampleSize,
-    totalBenchmarkedSites: BENCHMARK_DATASET.totalTargets,
-    averageScore: BENCHMARK_DATASET.averageScore,
-    medianScore: BENCHMARK_DATASET.medianScore,
-    percentile,
-    rankLabel,
-  };
-}
 `;
 
   fs.writeFileSync(targetFile, fileContent, "utf8");
